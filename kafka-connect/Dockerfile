@@ -1,51 +1,26 @@
-FROM confluentinc/cp-kafka-connect:8.4.0@sha256:a17ca6c1021f0e46775839c66da169d8e97c206c0b1c17d9c314206f45800fc4 AS connect-base
+# syntax=docker/dockerfile:1
+FROM confluentinc/cp-kafka-connect:8.4.1@sha256:c27a8aff246db5c23b928514b249352e2546ddc0563399e8dfea232aa0dc5002
 
-# Update OS packages outside the runtime image, which has no package manager.
-# Keep the RPM inventory consistent with the updated files.
-#   ca-certificates: CVE-2026-114406
-#   libbrotli:       CVE-2026-111497
-FROM registry.access.redhat.com/ubi9/ubi:9.8@sha256:5f08e80aa970ae77712e75e5e857ac0b396abc900823c4d041c1150a9538a13f AS package-updates
-ARG UPDATE_PACKAGES="ca-certificates libbrotli"
-# DNF needs the runtime filesystem for dependency checks and package scriptlets.
-COPY --from=connect-base / /rootfs/
-RUN set -eu; rpm --root /rootfs -qa | sort > /packages.before \
-    && dnf -y --installroot=/rootfs --releasever=9 \
-        --setopt=install_weak_deps=False \
-        --disablerepo='*' --enablerepo=ubi-9-baseos-rpms \
-        upgrade $UPDATE_PACKAGES \
-    # Copy every package DNF changed, including any upgraded dependencies.
-    && rpm --root /rootfs -qa | sort | comm -13 /packages.before - > /packages.changed \
-    && test -s /packages.changed \
-    && xargs rpm --root /rootfs --dbpath /var/lib/rpm -ql < /packages.changed > /updated-packages.files \
-    && mkdir /updated \
-    && cd /rootfs \
-    # Shared package directories must not be copied recursively.
-    && while read -r file; do \
-        if [ -d ".$file" ] && [ ! -L ".$file" ]; then \
-            mkdir -p "/updated$file"; \
-            chmod --reference=".$file" "/updated$file"; \
-            chown --reference=".$file" "/updated$file"; \
-        elif [ -e ".$file" ] || [ -L ".$file" ]; then \
-            cp -a --parents ".$file" /updated/; \
-        fi; \
-    done < /updated-packages.files \
-    && test ! -s var/lib/rpm/rpmdb.sqlite-wal \
-    && cp -a --parents var/lib/rpm/rpmdb.sqlite /updated/ \
-    # Generated trust bundles are required whenever ca-certificates changes.
-    && if grep -q '^ca-certificates-' /packages.changed; then \
-        test -s /updated/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
-        && test -s /updated/etc/pki/ca-trust/extracted/java/cacerts; \
-    fi
-
-FROM connect-base
 USER root
-COPY --from=package-updates /packages.changed /tmp/packages.changed
-# COPY merges directories; when ca-certificates changes, discard generated trust files removed by the update.
-RUN if grep -q '^ca-certificates-' /tmp/packages.changed; then \
-        rm -rf /etc/pki/ca-trust/extracted; \
-    fi \
-    && rm -f /tmp/packages.changed /var/lib/rpm/.rpm.lock /var/lib/rpm/rpmdb.sqlite-shm /var/lib/rpm/rpmdb.sqlite-wal
-COPY --from=package-updates /updated/ /
+# Replace the Jackson 3 JARs shipped with SerDe tools and keep Schema Registry's
+# links to those JARs. The separate Jackson 2 libraries are used by other tools.
+ADD --checksum=sha256:a0c17e7e665a5e95c82f5fb45c0fec2ae3dc556c80f0016452c9c84cd23f3817 --chmod=0644 \
+    https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-core/3.2.3/jackson-core-3.2.3.jar \
+    /usr/share/java/kafka-serde-tools/jackson-core-3.2.3.jar
+ADD --checksum=sha256:235b72436af983857e44efa42449f4f0a2c571e69d6c5d9dd1253ae7d192dcf2 --chmod=0644 \
+    https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-databind/3.2.3/jackson-databind-3.2.3.jar \
+    /usr/share/java/kafka-serde-tools/jackson-databind-3.2.3.jar
+RUN set -eu; \
+    cd /usr/share/java; \
+    for artifact in jackson-core jackson-databind; do \
+        old_jar="$artifact-3.2.1.jar"; \
+        new_jar="$artifact-3.2.3.jar"; \
+        test "$(readlink "schema-registry/$old_jar")" = "../kafka-serde-tools/$old_jar"; \
+        rm "schema-registry/$old_jar" "kafka-serde-tools/$old_jar"; \
+        ln -s "../kafka-serde-tools/$new_jar" "schema-registry/$new_jar"; \
+        test -r "schema-registry/$new_jar"; \
+    done
+
 USER appuser
 
 # confluent-hub is deprecated; see README image maintenance notes before upgrading.
@@ -55,4 +30,4 @@ RUN confluent-hub install --no-prompt mongodb/kafka-connect-mongodb:1.13.0
 
 # Transforms
 # Docs: https://docs.confluent.io/platform/current/connect/transforms/overview.html
-RUN confluent-hub install --no-prompt confluentinc/connect-transforms:1.4.7
+RUN confluent-hub install --no-prompt confluentinc/connect-transforms:1.6.4
