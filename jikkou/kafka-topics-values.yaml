@@ -96,6 +96,7 @@ apps:
       - dlq.OdeRawEncodedSDSMJson
       - dlq.OdeRawEncodedRTCMJson
       - dlq.OdeRawEncodedRSMJson
+      - dlq.Asn1DecoderOutput
     tableTopics: {}
     customTopics: {}
   geojsonconverter:
